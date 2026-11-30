@@ -1,4 +1,4 @@
-# <u>Pipeline to Estimate Metallicity and Element Abundance</u>
+# Pipeline to Estimate Metallicity and Element Abundance
 
 The purpose of the pipeline is to extract important spectral lines from galaxies to determine element abundance against hydrogen and also to estimate metallicity profile by identifying emission and absorption lines from galaxies
 
@@ -49,6 +49,24 @@ Upon execution it queries the SDSS DR19 and fetches plate, mjd, fiber id so that
 | **Bash** | Run the pipeline in Linux commandline |
 | **MySQL** | Primary relational database where galaxy data initially populated. See references |
 
+## 🚀 Getting Started
+Follow these instructions to set up in any Linux machine/cloud
+
+### Setting Up
+1. Open the setup.sh file in this repository
+2. Download it setup.sh
+3. Modify your desired directory to clone the repo. By default it is set to /var as in line 10 in setup.sh
+4. Execute setup.sh in the bash terminal eg. sh ./setup.sh. It will take few minutes to complete, it will make sure all necessary library dependencies are installed and the virtual environment is prepared
+
+### Executing Program
+1. Go to the installation directory eg. cd /var/astronomy-data-pipeline
+2. Activate the environment by executing -> source astro/bin/activate
+3. Run the pipeline by -> python galaxy_profile_build.py 20 0 (batch size = 20, offset = 0)
+
+Running the pipeline will fetch 20 galaxies in a batch and will extract and save the flux for the given spectral lines. EXEC_LEVEL in .env file shall indicate what operation to perform (f/m or fm, where (f)=flux extraction, (m)=calculate metallicity profile). By default (fm) indicates that each galaxy had to undergo flux extraction as well as metallicity profiling. Once the batch of processing is complete, it will automatically start with next 20 galaxies. If you have to halt execution in the middle due to any maintenance activity, modify EXEC_ENABLED=0 in .env file to halt
+
+## Authors
+Sujith Thillayampalam | <a href="mailto:s.thillayampalam@rgu.ac.uk">s.thillayampalam@rgu.ac.uk</a>
 
 ## References and Initial Dataset
 **S. Thillayampalam**, *"Morphological Characteristics of Galaxies in Studying Galaxy Evolution via Optimising Classification,"* 2025 IEEE International Conference on Future Machine Learning and Data Science (FMLDS), Los Angeles, CA, USA, 2025, pp. 460-466, doi: 10.1109/FMLDS67896.2025.00088.
