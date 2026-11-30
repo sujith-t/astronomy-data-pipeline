@@ -1,74 +1,125 @@
-# Pipeline to Estimate Metallicity and Element Abundance
+# SDSS DR19 Spectroscopic Pipeline: Galaxy Metallicity & Element Abundance Across the Hubble Tuning Fork
 
-The purpose of the pipeline is to extract important spectral lines from galaxies to determine element abundance against hydrogen and also to estimate metallicity profile by identifying emission and absorption lines from galaxies
+An end-to-end spectroscopic extraction and chemical abundance pipeline built on **SDSS Data Release 19 (DR19)** to measure gas-phase metallicity, stellar absorption indices, and star formation rates across **12 fine-grained Hubble Tuning Fork (HTF) morphological classes**.
 
-## Description
-Upon execution it queries the SDSS DR19 and fetches plate, mjd, fiber id so that it can identify relevant FITS file, download locally and continue processing. Following are the important activities taking place:
-1. Galaxy information is fetched from a local database in a batch with the user specified batch-size and offset in a commandline parameter
-2. Using the RA, DEC stored in local DB; plate, mjd, fiber id are fetched from SDSS DR 19 query
-3. Using the above 3, spectra FITS file is downloaded and the above 3 parameters are updated in the local DB as a point of reference if it required to download again
-4. Downloaded FITS galaxy spectra is extracted and updated in the local database
+---
 
-### Spectral Lines Under Consideration
-- H Alpha 6564.61, *Hα star formation*
-- H Beta 4862.68
-- O3 5007, *Metallicity*
-- O3 4959
-- O2 3727: 3727.09
-- N2 6583: 6583, *Metallicity*
-- N2 6548
-- S2 6716, *Density*
-- S2 6730, *Density*
-- S3 9069
-- S3 9532
-- Ne 3868, *Ionization*
-- He 4685, *Ho star/AGN*
-- Fe 5200, *Stellar Population*
-- O3 4363
+## 🔭 Scientific Motivation
 
-### Reusable Library Functions
-**SpectralProfiler** class has reusable functions for following purposes:
+While large-scale morphological classification has traditionally relied on computationally expensive image cutouts, our prior work demonstrated that tabular sky-survey features combined with a probability-thresholded **Random Forest + 1D Convolutional Neural Network ensemble ($t = 0.14$)** can classify ~350,000 galaxies across 12 HTF classes at **81.83% primary accuracy** (and **89.07%** with secondary boundary classification).
 
-- *plot_line_wavelength_vs_flux()* Extracts data from a FITS file, shifts it into the galaxy's "rest-frame" to remove the expansion of the universe (redshift correction), cuts out a specific wavelength window, and plots a spectrum graph. This is useful to visually inspect specific emission lines to check data quality before doing automated calculations
-- *__fit_line (Private)* Isolates a tiny region of data centered around an emission line and mathematically fits a Gaussian profile (a bell-shaped curve) to it using least-squares optimization. It then calculates the area under that curve. The total area under the curve equals the total raw flux (intensity) of that specific atomic emission line
-- *__find_rest_wavelength (Private)* Opens a FITS file, reads the observed wavelengths and fluxes, looks up the galaxy's redshift (z), and applies the formula λ<sub>rest</sub> = λ<sub>observed</sub> / (1 + z) to convert wavelengths to the galaxy's static frame of reference. It maps out exactly where atomic emission lines should be, eliminating the shifting effect caused by the galaxy moving away
-- *__detect_emission_flux (Private)* Performs continuum subtraction. It finds areas of the spectrum with no emission lines (continuum windows), fits a 3rd-degree smooth polynomial curve through them to model the baseline starlight, and subtracts this baseline model from the overall spectrum. Finally, it triggers __fit_line on the remaining pure emission peaks. Gas emission line spikes sit on top of background starlight from the galaxy. To accurately measure the gas, need to peel away the starlight first
-- *star_formation_rate()* Calculates how quickly the galaxy is birthing new stars (in solar masses per year, M⊙/yr. It utilizes the ratio of Hydrogen-Alpha (Hα) to Hydrogen-Beta (Hβ) lines to determine how much dust is blocking the light, corrects the Hα flux, calculates true luminosity based on distance, and applies standard Kennicutt (1998) scaling. It provides an index of active star birth explains how fast a galaxy is growing
-- *__dust_bias_correction (Private)* Observed Hα / Hβ ratio (the Balmer Decrement) and compares it against the theoretical cosmic baseline of 2.86. If the observed ratio is higher, it infers the presence of dust and calculates an extinction correction multiplier for all lines. Dust absorbs blue light more heavily than red light. Removes the dust effect from the spectrum and provides true original light emitted by the gas cloud
-- *__detect_iron_flux (Private)* Measures the average flux across two specific wavelength absorption windows for Iron (Fe<sub>5270</sub> and Fe<sub>5335</sub>). Unlike emission lines (which show hot gas), iron lines are absorption features identifies the older, solid stellar populations making up the bulk of the galaxy
-- *__metallicity_empirical (Private)* Implements fallback equations (Pettini & Pagel 2004; Kobulnicky & Kewley 2004) to approximate oxygen abundance using strong lines like Oxygen (O<sub>2</sub>), (O<sub>3</sub>), Nitrogen (N<sub>2</sub>), and Hydrogen (Hα, Hβ) when weak, direct lines can't be detected. Deep galaxies are often too faint for direct methods, making these statistical approximations important
-- *element_abundance_profile()* The main engine in calculating the metallicity. It checks the signal-to-noise ratio of a rare temperature-sensitive line (O<sub>3</sub> λ<sub>4363</sub>). If it is clean, it runs the advanced, hyper-accurate "Direct Temperature Exact" physical method. If it's too noisy, it relies on empirical proxies (O3N2 and R23 calibrations). It translates these into relative abundances for Oxygen, Nitrogen, Carbon, Sulphur, Neon, and Iron relative to Hydrogen
-- *__direct_metallicity_exact (Private)* Utilizes PyNeb to run an iterative numerical solver across a 5-level quantum atom model. It solves the physical feedback loop between gas electron density (*n<sub>e</sub>*) and electron temperature (*T<sub>e</sub>*) using physical atomic ratios (S<sub>2</sub>) and (O<sub>3</sub>) lines to yield an exact, non-empirical chemical profile. Gold standard of chemical calculation in nebular, providing accurate physical measurements instead of statistical guesses
-- *corrected_emission_flux()* It opens a target FITS file, reads the pre-calculated emission line catalog (SPZLINE), extracts all target atomic elements, fills in missing features (like Iron or uncalculated weak lines) by scanning the raw spectrum data via private sub-methods, and returns a fully corrected, organized baseline dataset ready for profiling. Simply cleaning unstructured raw file inputs into pristine datasets
+This repository extends that morphological catalog into spectroscopic astrophysics by linking classified HTF populations with **SDSS DR19** optical spectra. By measuring element abundances relative to Hydrogen ($12 + \log(\text{O/H})$, $\text{N/O}$, $\text{S/O}$, $\text{Ne/O}$, and stellar $\text{Fe}$ indices), the pipeline empirically tests chemical enrichment gradients along the Hubble sequence and helps break photometric degeneracies in bulge-dominated early-type spirals (`Sa`/`SBa`).
+
+---
+
+## ⚙️ Pipeline Architecture
+
+```mermaid
+flowchart LR
+    A[(MySQL Catalog<br/>RA, DEC, HTF Class)] -->|Batch Query| B[SDSS DR19 SkyServer / SAS<br/>Fetch plate, mjd, fiberid]
+    B -->|Download & Cache| C[Raw Optical FITS + SPZLINE]
+    C --> D[Rest-Frame Shift &<br/>3rd-Order Continuum Fit]
+    D --> E[Balmer Decrement<br/>Dust Extinction Correction]
+    E --> F{O III λ4363<br/>SNR Check}
+    F -->|High SNR| G[PyNeb 5-Level Atom Solver<br/>Direct Te & ne]
+    F -->|Low SNR| H[Strong-Line Calibrations<br/>O3N2 & R23]
+    G --> I[(MySQL Abundance &<br/>SFR Profile Store)]
+    H --> I
+```
+
+### Execution Workflow
+1. **Batch Retrieval:** Fetches target galaxies (`RA`, `DEC`, morphological labels) from a local MySQL database using configurable CLI `batch_size` and `offset` parameters.
+2. **SDSS DR19 Cross-Matching:** Queries SDSS DR19 spectroscopic tables via `(RA, DEC)` to resolve `plate`, `mjd`, and `fiberid`, caching identifiers back to MySQL to prevent redundant API lookups.
+3. **FITS Retrieval & Line Extraction:** Downloads target SDSS FITS spectra locally, ingests pre-measured `SPZLINE` catalog fluxes, and falls back to custom continuum subtraction and Gaussian line-profile fitting for unmeasured emission lines and stellar absorption indices.
+4. **Abundance & SFR Profiling:** Applies dust extinction correction, computes Kennicutt (1998) star formation rates, and derives gas-phase chemical abundances before persisting results to MySQL.
+
+---
+
+## 🧪 Target Spectral Lines & Diagnostic Tracers
+
+| Line / Index | Rest Wavelength ($\text{\AA}$) | Primary Astrophysical Diagnostic |
+| :--- | :--- | :--- |
+| $[\text{O II}]\,\lambda 3727$ | $3727.09$ | Low-ionization Oxygen abundance ($R_{23}$ branch) |
+| $[\text{Ne III}]\,\lambda 3868$ | $3868.75$ | Hard ionization parameter & Neon abundance |
+| $[\text{O III}]\,\lambda 4363$ | $4363.21$ | Auroral temperature-sensitive line ($T_e$ direct method) |
+| $\text{He II}\,\lambda 4685$ | $4685.68$ | High-ionization Wolf-Rayet / AGN diagnostic |
+| $\text{H}\beta$ | $4862.68$ | Balmer decrement dust reference & recombination baseline |
+| $[\text{O III}]\,\lambda\lambda 4959, 5007$ | $4958.91, 5006.84$ | Gas-phase Oxygen abundance & ionization state |
+| $\text{Fe}_{5270}, \text{Fe}_{5335}$ | $\sim 5200\text{–}5350$ | Stellar absorption indices (older stellar population metallicity) |
+| $[\text{N II}]\,\lambda\lambda 6548, 6583$ | $6548.05, 6583.45$ | Nitrogen-to-Oxygen enrichment & BPT AGN separation |
+| $\text{H}\alpha$ | $6564.61$ | Star Formation Rate (SFR) & Balmer decrement |
+| $[\text{S II}]\,\lambda\lambda 6716, 6730$ | $6716.44, 6730.82$ | Electron density ($n_e$) & Sulphur abundance |
+| $[\text{S III}]\,\lambda\lambda 9069, 9532$ | $9068.60, 9531.10$ | Near-IR Sulphur ionization & $T_e([\text{S III}])$ calibration |
+
+---
+
+## 📦 Core Library (`SpectralProfiler`)
+
+The `SpectralProfiler` class provides modular, reusable spectroscopic analysis methods:
+
+### Public Interface
+* **`corrected_emission_flux()`**: Parses `SPZLINE` FITS extensions for target atomic transitions, backfills missing emission lines or stellar absorption indices directly from raw spectral arrays via private fitting routines, and returns a unified, extinction-corrected flux dictionary.
+* **`element_abundance_profile()`**: Orchestrates chemical abundance estimation. Evaluates the signal-to-noise ratio (SNR) of the auroral $[\text{O III}]\,\lambda 4363$ line to dynamically dispatch between the exact physical `PyNeb` solver and strong-line empirical calibrations (`O3N2` and `R23`), returning relative abundances for $\text{O}, \text{N}, \text{C}, \text{S}, \text{Ne},$ and $\text{Fe}$ against $\text{H}$.
+* **`star_formation_rate()`**: Computes dust-corrected $\text{H}\alpha$ luminosity from spectroscopic redshift distance and derives instantaneous SFR ($M_\odot\,\text{yr}^{-1}$) using the Kennicutt (1998) calibration.
+* **`plot_line_wavelength_vs_flux()`**: Shifts observed FITS spectra to the rest frame and renders diagnostic wavelength cutouts for visual quality assurance of line profiles and continuum fits.
+
+### Internal Computational Routines
+* **`__find_rest_wavelength()`**: Transforms observed wavelengths to the galaxy rest frame via $\lambda_{\text{rest}} = \lambda_{\text{obs}} / (1 + z)$ using spectroscopic redshift $z$.
+* **`__detect_emission_flux()` & `__fit_line()`**: Masks emission regions, fits a 3rd-order polynomial across adjacent continuum windows to subtract stellar continuum, and fits a least-squares Gaussian profile to integrate total line flux.
+* **`__dust_bias_correction()`**: Computes internal nebular extinction from the observed Balmer decrement ($\text{H}\alpha / \text{H}\beta$) relative to the Case B theoretical ratio of $2.86$ and applies wavelength-dependent reddening corrections across all measured lines.
+* **`__detect_iron_flux()`**: Measures equivalent absorption flux across the $\text{Fe}_{5270}$ and $\text{Fe}_{5335}$ Lick index passbands to trace older stellar populations.
+* **`__direct_metallicity_exact()`**: Uses **`PyNeb`** to solve a 5-level quantum atom model iteratively, coupling electron density $n_e$ (from $[\text{S II}]\,\lambda 6716/\lambda 6730$) and electron temperature $T_e$ (from $[\text{O III}]\,\lambda 4363/\lambda 5007$) to derive direct ionic abundances.
+* **`__metallicity_empirical()`**: Implements strong-line calibrations from **Pettini & Pagel (2004)** (`O3N2`) and **Kobulnicky & Kewley (2004)** (`R23`) when auroral $[\text{O III}]\,\lambda 4363$ falls below the SNR threshold.
+
+---
 
 ## 🛠️ Tech Stack
 
-| Technology | Purpose |
+| Component | Role |
 | :--- | :--- |
-| **Python** | The main pipeline for data extraction, save and metallicity calculation |
-| **Bash** | Run the pipeline in Linux commandline |
-| **MySQL** | Primary relational database where galaxy data initially populated. See references |
+| **Python (`astropy`, `PyNeb`, `scipy`, `numpy`)** | FITS ingestion, continuum/Gaussian line fitting, quantum nebular modeling, and abundance calculations |
+| **MySQL** | Persistent relational store for galaxy coordinates, SDSS `plate-mjd-fiberid` caching, and extracted line/abundance profiles |
+| **Bash & `.env` Control** | Automated batch orchestration and graceful mid-run checkpointing |
+
+---
 
 ## 🚀 Getting Started
-Follow these instructions to set up in any Linux machine/cloud
 
-### Setting Up
-1. Open the setup.sh file in this repository
-2. Download it setup.sh
-3. Modify your desired directory to clone the repo. By default it is set to /var as in line 10 in setup.sh
-4. Execute setup.sh in the bash terminal eg. sh ./setup.sh. It will take few minutes to complete, it will make sure all necessary library dependencies are installed and the virtual environment is prepared
+### 1. Environment Setup
+1. Review `setup.sh` and adjust the target installation path if needed (defaults to `/var` on line 10).
+2. Run the setup script to create the `astro` virtual environment and install dependencies:
+   ```bash
+   sh ./setup.sh
+   ```
 
-### Executing Program
-1. Go to the installation directory eg. cd /var/astronomy-data-pipeline
-2. Activate the environment by executing -> source astro/bin/activate
-3. Run the pipeline by -> python galaxy_profile_build.py 20 0 (batch size = 20, offset = 0)
+### 2. Running the Pipeline
+Activate the virtual environment and launch batch processing with `<batch_size>` and `<offset>`:
+```bash
+cd /var/astronomy-data-pipeline
+source astro/bin/activate
+python galaxy_profile_build.py 20 0
+```
 
-Running the pipeline will fetch 20 galaxies in a batch and will extract and save the flux for the given spectral lines. EXEC_LEVEL in .env file shall indicate what operation to perform (f/m or fm, where (f)=flux extraction, (m)=calculate metallicity profile). By default (fm) indicates that each galaxy had to undergo flux extraction as well as metallicity profiling. Once the batch of processing is complete, it will automatically start with next 20 galaxies. If you have to halt execution in the middle due to any maintenance activity, modify EXEC_ENABLED=0 in .env file to halt
+### 3. Runtime Controls (`.env`)
+* **`EXEC_LEVEL`**: Controls pipeline stages per batch:
+    * `f` — Spectral line flux extraction & dust correction only
+    * `m` — Metallicity & element abundance profiling only
+    * `fm` *(default)* — Full end-to-end flux extraction and metallicity profiling
+* **`EXEC_ENABLED`**: Set `EXEC_ENABLED=0` in `.env` at any time to cleanly halt execution after the active batch commits to MySQL.
 
-## Authors
-Sujith Thillayampalam | <a href="mailto:s.thillayampalam@rgu.ac.uk">s.thillayampalam@rgu.ac.uk</a>
+---
 
-## References and Initial Dataset
-**S. Thillayampalam**, *"Morphological Characteristics of Galaxies in Studying Galaxy Evolution via Optimising Classification,"* 2025 IEEE International Conference on Future Machine Learning and Data Science (FMLDS), Los Angeles, CA, USA, 2025, pp. 460-466, doi: 10.1109/FMLDS67896.2025.00088.
+## 📚 References & Prior Work
 
+1. **S. Thillayampalam**, *"Morphological Characteristics of Galaxies in Studying Galaxy Evolution via Optimising Classification,"* 2025 IEEE International Conference on Future Machine Learning and Data Science (FMLDS), Los Angeles, CA, USA, 2025, pp. 460–466. DOI: [`10.1109/FMLDS67896.2025.00088`](https://doi.org/10.1109/FMLDS67896.2025.00088)
+2. **S. Thillayampalam**, *"Application of Probability into Photometric Study in Resolving Galaxy Morphological Complexity,"* Presented in Los Angeles, CA, USA, September 2026 *(IEEE Xplore indexing pending)*.
+3. **Kennicutt, R. C.** (1998), *Star Formation in Galaxies Along the Hubble Sequence*, ARA&A, 36, 189.
+4. **Pettini, M. & Pagel, B. E. J.** (2004), *O3N2 and N2 abundance indicators*, MNRAS, 348, L59.
+5. **Kobulnicky, H. A. & Kewley, L. J.** (2004), *Metallicities of $0.3 < z < 1.0$ Galaxies in the GOODS-North Field*, ApJ, 617, 240.
 
+---
+
+## 👤 Author
+**Sujith Thillayampalam**  
+School of Computing Science and Digital Media, Robert Gordon University  
+Email: [s.thillayampalam@rgu.ac.uk](mailto:s.thillayampalam@rgu.ac.uk)
